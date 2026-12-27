@@ -33,14 +33,13 @@ static Boolean CacheUpdate = FALSE, CacheSinglePulse = FALSE;
 static Boolean ScopeUseIrrLowAmpl = FALSE;
 static volatile Boolean TqFastThyristor = FALSE, DUTFinalIncrease = FALSE;
 static volatile Boolean TQ_MaxTimeActive = FALSE;
-static Int16U DC_Current, RC_CurrentTime, DC_CurrentRiseRate, DC_NumberFallRate, DC_CurrentFallRate;
+static Int16U DC_Current, DC_CurrentRiseRate, DC_CurrentFallRate;
 static Int32U DC_CurrentPlateTicks, DC_CurrentZeroPoint, DC_CurrentZeroPointTq, RC_CurrentMaxPoint;
-static Int16S I_To_V_Offset, I_To_V_K, I_To_V_K2, Ctrl2_Offset,	Ctrl2_K, Ctrl1_Offset, Ctrl1_K, I_To_Dac_P0, I_To_Dac_P1, I_To_Dac_P2;
 static Int16U CROVU_Voltage, CROVU_VoltageRate, FCROVU_IShortCircuit;
 static volatile Int16U CROVU_TrigTime, CROVU_TrigTime_LastHalf;
 static volatile Int16U LOGIC_PulseNumRemain, LOGIC_OperationResult, LOGIC_DriverOffTicks;
 static Int16U CSUVoltage = 0, CSUVoltageSet = 0, CSUVoltageHigh = 0, CSUVoltageLow = 0;
-static DRCUConfig DCUConfig, RCUConfig;
+static DRCUConfig DRCUSettings;
 static ScopeConfig ScopeCurrentConfig;
 
 // Forward functions
@@ -48,18 +47,10 @@ static ScopeConfig ScopeCurrentConfig;
 void LOGIC_PreciseEventInit(Int16U usTime);
 void LOGIC_PreciseEventStart();
 void LOGIC_TqExtraLogic(Boolean DeviceTriggered);
-Int16U LOGIC_EnableUnit(Boolean Emulation1, Boolean Emulation2, Boolean Emulation3, Boolean Emulation4, Boolean Emulation5,
-		Boolean Emulation6);
-void LOGIC_PrepareDRCUConfig(Boolean Emulation1, Boolean Emulation2, Boolean Emulation3, Int16U Current, Int16U NumberFallRate,
-		pDRCUConfig Config, Int16U RCUTrigOffset, Int16S I_To_V_Offset, Int16S I_To_V_K, Int16S I_To_V_K2,
-			Int16S Ctrl_Offset,	Int16S Ctrl_K, Int16S I_To_Dac_P0, Int16S I_To_Dac_P1, Int16S I_To_Dac_P2);
 void LOGIC_PrepareScopeConfig(Boolean Emulation, Int16U MeasurementMode, Int16U ScopeCurrent, pScopeConfig Config);
-Int16U LOGIC_FindRCUTrigOffset(Int16U FallRate);
 Int16U LOGIC_FindFCROVUTrigOffset(Int16U RiseRate);
 Int16U LOGIC_FindTQZeroOffset(Int16U RiseRate);
 Int16U LOGIC_FindFallRate(Int16U FallRate);
-void LOGIC_CorrFallRate(Int16U NumberFallRate);
-void LOGIC_CorrRCUCurrent(Int16U NumberFallRate);
 Boolean LOGIC_UpdateDeviceState();
 Boolean LOGIC_UpdateDeviceStateErrReset();
 Boolean LOGIC_UpdateDeviceStateX(Boolean ResetRS232Error);
@@ -75,8 +66,7 @@ void LOGIC_RealTime()
 	if(LOGIC_StateRealTime != LSRT_None && LOGIC_StateRealTime != LSRT_WaitForConfig)
 	{
 		// Wait for direct current ready signal
-		if(LOGIC_StateRealTime == LSRT_DirectPulseStart && (ZbGPIO_DCU_Ready() ||
-				(LOGIC_ExtDeviceState.DCU1.Emulate && LOGIC_ExtDeviceState.DCU2.Emulate && LOGIC_ExtDeviceState.DCU3.Emulate)))
+		if(LOGIC_StateRealTime == LSRT_DirectPulseStart && (ZbGPIO_DCU_Ready() || LOGIC_ExtDeviceState.DCU.Emulate))
 		{
 			TimeReverseStart = LOGIC_RealTimeCounter + DC_CurrentPlateTicks;
 			LOGIC_StateRealTime = LSRT_DirectPulseReady;
@@ -112,7 +102,6 @@ void LOGIC_RealTime()
 			ZbGPIO_SCOPE_Sync(TRUE);
 			ZbGPIO_DUT_Control(FALSE);
 			ZbGPIO_DUT_Switch(FALSE);
-			DSP28x_usDelay(RCUConfig.RCUTrigOffsetTicks);
 			ZbGPIO_DCU_Sync(FALSE);
 
 			TimeReverseStop = LOGIC_RealTimeCounter + FCROVU_SyncTime + OSV_ON_TIME_TICK;
@@ -272,12 +261,8 @@ void LOGIC_CacheVariables()
 
 	LOGIC_ExtDeviceState.CROVU.Emulate	= DataTable[REG_EMULATE_CROVU];
 	LOGIC_ExtDeviceState.FCROVU.Emulate	= DataTable[REG_EMULATE_FCROVU];
-	LOGIC_ExtDeviceState.DCU1.Emulate	= DataTable[REG_EMULATE_DCU1];
-	LOGIC_ExtDeviceState.DCU2.Emulate	= DataTable[REG_EMULATE_DCU2];
-	LOGIC_ExtDeviceState.DCU3.Emulate	= DataTable[REG_EMULATE_DCU3];
-	LOGIC_ExtDeviceState.RCU1.Emulate	= DataTable[REG_EMULATE_RCU1];
-	LOGIC_ExtDeviceState.RCU2.Emulate	= DataTable[REG_EMULATE_RCU2];
-	LOGIC_ExtDeviceState.RCU3.Emulate	= DataTable[REG_EMULATE_RCU3];
+	LOGIC_ExtDeviceState.DCU.Emulate	= DataTable[REG_EMULATE_DCU];
+	LOGIC_ExtDeviceState.RCU.Emulate	= DataTable[REG_EMULATE_RCU];
 	LOGIC_ExtDeviceState.CSU.Emulate	= DataTable[REG_EMULATE_CSU];
 	LOGIC_ExtDeviceState.SCOPE.Emulate	= DataTable[REG_EMULATE_SCOPE];
 
@@ -297,54 +282,24 @@ void LOGIC_CacheVariables()
 		
 		DC_Current = DataTable[REG_DIRECT_CURRENT];
 		DC_CurrentRiseRate = DataTable[REG_DCU_I_RISE_RATE];
-		DC_NumberFallRate = DataTable[REG_CURRENT_FALL_RATE];
-		DC_CurrentFallRate = LOGIC_FindFallRate(DC_NumberFallRate);
+		DRCUSettings.CurrentRateNum = DataTable[REG_CURRENT_FALL_RATE];
+		DC_CurrentFallRate = LOGIC_FindFallRate(DRCUSettings.CurrentRateNum);
 		ScopeCurrentConfig.ScopeCurrentScaleResult = DC_Current;
-		// Correct Reg
-		LOGIC_CorrFallRate(DC_NumberFallRate);
-		LOGIC_CorrRCUCurrent(DC_NumberFallRate);
-		Ctrl2_Offset = DataTable[REG_CTRL2_OFFSET];
-		Ctrl2_K = DataTable[REG_CTRL2_K];
-		I_To_Dac_P0 = DataTable[REG_I_TO_DAC_P0];
-		I_To_Dac_P1 = DataTable[REG_I_TO_DAC_P1];
-		I_To_Dac_P2 = DataTable[REG_I_TO_DAC_P2];
-
-		// Подготовка конфигурации DCU и RCU
-
-		Int16U K_Unit = LOGIC_EnableUnit(LOGIC_ExtDeviceState.DCU1.Emulate, LOGIC_ExtDeviceState.DCU2.Emulate, LOGIC_ExtDeviceState.DCU3.Emulate,
-				LOGIC_ExtDeviceState.RCU1.Emulate, LOGIC_ExtDeviceState.RCU2.Emulate, LOGIC_ExtDeviceState.RCU3.Emulate);
-
-		LOGIC_PrepareDRCUConfig(LOGIC_ExtDeviceState.DCU1.Emulate, LOGIC_ExtDeviceState.DCU2.Emulate,LOGIC_ExtDeviceState.DCU3.Emulate,
-				DC_Current, DC_NumberFallRate, &DCUConfig, 0, I_To_V_Offset, I_To_V_K, I_To_V_K2,
-					Ctrl2_Offset, Ctrl2_K, I_To_Dac_P0, I_To_Dac_P1, I_To_Dac_P2);
-
-		Int16U TrigOffset = (Int32S)LOGIC_FindRCUTrigOffset(DC_NumberFallRate);
-		LOGIC_PrepareDRCUConfig(LOGIC_ExtDeviceState.RCU1.Emulate, LOGIC_ExtDeviceState.RCU2.Emulate, LOGIC_ExtDeviceState.RCU3.Emulate,
-				DC_Current, DC_NumberFallRate, &RCUConfig, TrigOffset, I_To_V_Offset, I_To_V_K, I_To_V_K2,
-					Ctrl1_Offset, Ctrl1_K, 0, 0, 0);
+		DRCUSettings.Current = DC_Current;
 
 		CROVU_Voltage = DataTable[REG_OFF_STATE_VOLTAGE];
 		CROVU_VoltageRate = DataTable[REG_OSV_RATE] * 10;
 		TQ_ZeroOffset = LOGIC_FindTQZeroOffset(CROVU_VoltageRate);
 
-		ScopeCurrentConfig.ScopeCurrentSamplingTime = TrigOffset / 10 + (Int32U)DC_Current * 10 / DC_CurrentFallRate;
-
+		DC_CurrentZeroPoint = (Int32U)DC_Current * 10 / DC_CurrentFallRate;
+		ScopeCurrentConfig.ScopeCurrentSamplingTime = DC_CurrentZeroPoint;
 		DataTable[REG_DBG_WRITE_SAMLING_TIME] = ScopeCurrentConfig.ScopeCurrentSamplingTime;
 
-		DC_CurrentZeroPoint = ((Int32U)DC_Current * 10000 / ((Int32U)DC_CurrentFallRate * 10 * K_Unit));
 
 		if(MeasurementMode != MODE_QRR_ONLY)
 			DC_CurrentZeroPointTq = (DC_CurrentZeroPoint > TQ_ZeroOffset) ? (DC_CurrentZeroPoint - TQ_ZeroOffset) : 0;
 
-		if(DataTable[REG_CALIBRATION_PROCESS] && DataTable[REG_RCU_CURRENT_CALIBRATION] != 0 )
-		{
-		    DataTable[REG_DBG_DC_ZERO] = DC_CurrentZeroPoint;
-            RC_CurrentTime = DataTable[REG_RCU_CURRENT_CALIBRATION];
-            RC_CurrentMaxPoint = DC_CurrentZeroPoint + RC_CurrentTime;
-            DataTable[REG_DBG_RC_MAX] = RC_CurrentMaxPoint;
-		}
-        else
-            RC_CurrentMaxPoint = (DC_CurrentZeroPoint > FALL_MAX_TIME) ? (DC_CurrentZeroPoint + FALL_MAX_TIME) : (DC_CurrentZeroPoint * 2 + FALL_DOP_TIME);
+		RC_CurrentMaxPoint = (DC_CurrentZeroPoint > FALL_MAX_TIME) ? (DC_CurrentZeroPoint + FALL_MAX_TIME) : (DC_CurrentZeroPoint * 2 + FALL_DOP_TIME);
 		RC_CurrentMaxPoint = (RC_CurrentMaxPoint > FALL_MIN_TIME) ? RC_CurrentMaxPoint : FALL_MIN_TIME;
 
 		FCROVU_SyncTime = (CROVU_Voltage / DataTable[REG_OSV_RATE] + PRE_PROBE_TIME_US_CROVU) / TIMER2_PERIOD;
@@ -438,22 +393,10 @@ Boolean LOGIC_UpdateDeviceStateX(Boolean ResetRS232Error)
 	if(!CMN_UpdateNodeState(REG_FCROVU_NODE_ID, &LOGIC_ExtDeviceState.FCROVU))
 		return FALSE;
 	
-	if(!CMN_UpdateNodeState(REG_DCU1_NODE_ID, &LOGIC_ExtDeviceState.DCU1))
+	if(!CMN_UpdateNodeState(REG_DCU_NODE_ID, &LOGIC_ExtDeviceState.DCU))
 		return FALSE;
 	
-	if(!CMN_UpdateNodeState(REG_DCU2_NODE_ID, &LOGIC_ExtDeviceState.DCU2))
-		return FALSE;
-	
-	if(!CMN_UpdateNodeState(REG_DCU3_NODE_ID, &LOGIC_ExtDeviceState.DCU3))
-		return FALSE;
-	
-	if(!CMN_UpdateNodeState(REG_RCU1_NODE_ID, &LOGIC_ExtDeviceState.RCU1))
-		return FALSE;
-	
-	if(!CMN_UpdateNodeState(REG_RCU2_NODE_ID, &LOGIC_ExtDeviceState.RCU2))
-		return FALSE;
-	
-	if(!CMN_UpdateNodeState(REG_RCU3_NODE_ID, &LOGIC_ExtDeviceState.RCU3))
+	if(!CMN_UpdateNodeState(REG_RCU_NODE_ID, &LOGIC_ExtDeviceState.RCU))
 		return FALSE;
 	
 	if(!LOGIC_ExtDeviceState.SCOPE.Emulate)
@@ -495,8 +438,8 @@ void LOGIC_FaultResetPrepare()
 void LOGIC_FaultResetSequence()
 {
 	if(LOGIC_State == LS_CLR_CROVU || LOGIC_State == LS_CLR_FCROVU || LOGIC_State == LS_CLR_SCOPE
-			|| LOGIC_State == LS_CLR_RCU1 || LOGIC_State == LS_CLR_RCU2 || LOGIC_State == LS_CLR_RCU3
-			|| LOGIC_State == LS_CLR_DCU1 || LOGIC_State == LS_CLR_DCU2 || LOGIC_State == LS_CLR_DCU3)
+			|| LOGIC_State == LS_CLR_RCU
+			|| LOGIC_State == LS_CLR_DCU)
 	{
 		if(!LOGIC_UpdateDeviceState())
 		{
@@ -511,33 +454,17 @@ void LOGIC_FaultResetSequence()
 				break;
 				
 			case LS_CLR_FCROVU:
-				CMN_ResetNodeFault(REG_FCROVU_NODE_ID, &LOGIC_ExtDeviceState.FCROVU, &LOGIC_State, LS_CLR_DCU1);
+				CMN_ResetNodeFault(REG_FCROVU_NODE_ID, &LOGIC_ExtDeviceState.FCROVU, &LOGIC_State, LS_CLR_DCU);
 				break;
 				
-			case LS_CLR_DCU1:
-				CMN_ResetNodeFault(REG_DCU1_NODE_ID, &LOGIC_ExtDeviceState.DCU1, &LOGIC_State, LS_CLR_DCU2);
+			case LS_CLR_DCU:
+				CMN_ResetNodeFault(REG_DCU_NODE_ID, &LOGIC_ExtDeviceState.DCU, &LOGIC_State, LS_CLR_RCU);
 				break;
 				
-			case LS_CLR_DCU2:
-				CMN_ResetNodeFault(REG_DCU2_NODE_ID, &LOGIC_ExtDeviceState.DCU2, &LOGIC_State, LS_CLR_DCU3);
+			case LS_CLR_RCU:
+				CMN_ResetNodeFault(REG_RCU_NODE_ID, &LOGIC_ExtDeviceState.RCU, &LOGIC_State, LS_CLR_SCOPE);
 				break;
 				
-			case LS_CLR_DCU3:
-				CMN_ResetNodeFault(REG_DCU3_NODE_ID, &LOGIC_ExtDeviceState.DCU3, &LOGIC_State, LS_CLR_RCU1);
-				break;
-				
-			case LS_CLR_RCU1:
-				CMN_ResetNodeFault(REG_RCU1_NODE_ID, &LOGIC_ExtDeviceState.RCU1, &LOGIC_State, LS_CLR_RCU2);
-				break;
-				
-			case LS_CLR_RCU2:
-				CMN_ResetNodeFault(REG_RCU2_NODE_ID, &LOGIC_ExtDeviceState.RCU2, &LOGIC_State, LS_CLR_RCU3);
-				break;
-				
-			case LS_CLR_RCU3:
-				CMN_ResetNodeFault(REG_RCU3_NODE_ID, &LOGIC_ExtDeviceState.RCU3, &LOGIC_State, LS_CLR_SCOPE);
-				break;
-
 			case LS_CLR_SCOPE:
 				if(!LOGIC_ExtDeviceState.SCOPE.Emulate && (LOGIC_ExtDeviceState.SCOPE.State == CDS_Fault))
 				{
@@ -568,8 +495,8 @@ void LOGIC_PowerOnPrepare()
 void LOGIC_PowerOnSequence()
 {
 	if(LOGIC_State == LS_PON_CROVU || LOGIC_State == LS_PON_FCROVU || LOGIC_State == LS_PON_WaitStates
-			|| LOGIC_State == LS_PON_DCU1 || LOGIC_State == LS_PON_DCU2 || LOGIC_State == LS_PON_DCU3
-			|| LOGIC_State == LS_PON_RCU1 || LOGIC_State == LS_PON_RCU2 || LOGIC_State == LS_PON_RCU3
+			|| LOGIC_State == LS_PON_DCU
+			|| LOGIC_State == LS_PON_RCU
 			|| LOGIC_State == LS_PON_CSU || LOGIC_State == LS_PON_SCOPE)
 	{
 		if(!LOGIC_UpdateDeviceStateErrReset())
@@ -587,39 +514,19 @@ void LOGIC_PowerOnSequence()
 				
 			case LS_PON_FCROVU:
 				CMN_NodePowerOn(REG_FCROVU_NODE_ID, &LOGIC_ExtDeviceState.FCROVU, &LOGIC_State,
-						FAULT_LOGIC_FCROVU, LS_PON_DCU1);
+						FAULT_LOGIC_FCROVU, LS_PON_DCU);
 				break;
 				
-			case LS_PON_DCU1:
-				CMN_NodePowerOn(REG_DCU1_NODE_ID, &LOGIC_ExtDeviceState.DCU1, &LOGIC_State,
-						FAULT_LOGIC_DCU1, LS_PON_DCU2);
+			case LS_PON_DCU:
+				CMN_NodePowerOn(REG_DCU_NODE_ID, &LOGIC_ExtDeviceState.DCU, &LOGIC_State,
+						FAULT_LOGIC_DCU, LS_PON_RCU);
 				break;
 
-			case LS_PON_DCU2:
-				CMN_NodePowerOn(REG_DCU2_NODE_ID, &LOGIC_ExtDeviceState.DCU2, &LOGIC_State,
-						FAULT_LOGIC_DCU2, LS_PON_DCU3);
-				break;
-
-			case LS_PON_DCU3:
-				CMN_NodePowerOn(REG_DCU3_NODE_ID, &LOGIC_ExtDeviceState.DCU3, &LOGIC_State,
-						FAULT_LOGIC_DCU3, LS_PON_RCU1);
-				break;
-
-			case LS_PON_RCU1:
-				CMN_NodePowerOn(REG_RCU1_NODE_ID, &LOGIC_ExtDeviceState.RCU1, &LOGIC_State,
-						FAULT_LOGIC_RCU1, LS_PON_RCU2);
+			case LS_PON_RCU:
+				CMN_NodePowerOn(REG_RCU_NODE_ID, &LOGIC_ExtDeviceState.RCU, &LOGIC_State,
+						FAULT_LOGIC_RCU, LS_PON_CSU);
 				break;
 				
-			case LS_PON_RCU2:
-				CMN_NodePowerOn(REG_RCU2_NODE_ID, &LOGIC_ExtDeviceState.RCU2, &LOGIC_State,
-						FAULT_LOGIC_RCU2, LS_PON_RCU3);
-				break;
-				
-			case LS_PON_RCU3:
-				CMN_NodePowerOn(REG_RCU3_NODE_ID, &LOGIC_ExtDeviceState.RCU3, &LOGIC_State,
-						FAULT_LOGIC_RCU3, LS_PON_CSU);
-				break;
-
 			case LS_PON_CSU:
 				{
 					if(!LOGIC_ExtDeviceState.CSU.Emulate)
@@ -697,8 +604,8 @@ void LOGIC_ConfigureSequence()
 	static Boolean CROVU_StrartConfig = TRUE;
 
 	if(LOGIC_State == LS_CFG_CROVU || LOGIC_State == LS_CFG_FCROVU || LOGIC_State == LS_CFG_SCOPE
-			|| LOGIC_State == LS_CFG_DCU1 || LOGIC_State == LS_CFG_DCU2 || LOGIC_State == LS_CFG_DCU3
-			|| LOGIC_State == LS_CFG_RCU1 || LOGIC_State == LS_CFG_RCU2 || LOGIC_State == LS_CFG_RCU3
+			|| LOGIC_State == LS_CFG_DCU
+			|| LOGIC_State == LS_CFG_RCU
 			|| LOGIC_State == LS_CFG_WaitStates || LOGIC_State == LS_CFG_WaitReady)
 	{
 		if(!LOGIC_UpdateDeviceState())
@@ -751,48 +658,28 @@ void LOGIC_ConfigureSequence()
 							if(HLI_CAN_Write16(DataTable[REG_FCROVU_NODE_ID], REG_FCROVU_I_SHORT_CIRCUIT,
 									FCROVU_IShortCircuit))
 								if(HLI_CAN_CallAction(DataTable[REG_FCROVU_NODE_ID], ACT_FCROVU_CONFIG))
-									LOGIC_State = LS_CFG_DCU1;
+									LOGIC_State = LS_CFG_DCU;
 					}
 					else
 					{
-						LOGIC_State = LS_CFG_DCU1;
+						LOGIC_State = LS_CFG_DCU;
 					}
 
-					if(LOGIC_State == LS_CFG_DCU1)
+					if(LOGIC_State == LS_CFG_DCU)
 						Timeout = CONTROL_TimeCounter + TIMEOUT_HL_LOGIC;
 				}
 				break;
 				
-			case LS_CFG_DCU1:
-				CMN_ConfigDRCU(REG_DCU1_NODE_ID, &LOGIC_ExtDeviceState.DCU1, &DCUConfig, &LOGIC_State, LS_CFG_DCU2,
-						CONTROL_TimeCounter, Timeout, FAULT_LOGIC_DCU1);
+			case LS_CFG_DCU:
+				CMN_ConfigDRCU(REG_DCU_NODE_ID, &LOGIC_ExtDeviceState.DCU, &DRCUSettings, &LOGIC_State, LS_CFG_RCU,
+						CONTROL_TimeCounter, Timeout, FAULT_LOGIC_DCU);
 				break;
 
-			case LS_CFG_DCU2:
-				CMN_ConfigDRCU(REG_DCU2_NODE_ID, &LOGIC_ExtDeviceState.DCU2, &DCUConfig, &LOGIC_State, LS_CFG_DCU3,
-						CONTROL_TimeCounter, Timeout, FAULT_LOGIC_DCU2);
+			case LS_CFG_RCU:
+				CMN_ConfigDRCU(REG_RCU_NODE_ID, &LOGIC_ExtDeviceState.RCU, &DRCUSettings, &LOGIC_State, LS_CFG_SCOPE,
+						CONTROL_TimeCounter, Timeout, FAULT_LOGIC_RCU);
 				break;
 
-			case LS_CFG_DCU3:
-				CMN_ConfigDRCU(REG_DCU3_NODE_ID, &LOGIC_ExtDeviceState.DCU3, &DCUConfig, &LOGIC_State, LS_CFG_RCU1,
-						CONTROL_TimeCounter, Timeout, FAULT_LOGIC_DCU3);
-				break;
-
-			case LS_CFG_RCU1:
-				CMN_ConfigDRCU(REG_RCU1_NODE_ID, &LOGIC_ExtDeviceState.RCU1, &RCUConfig, &LOGIC_State, LS_CFG_RCU2,
-						CONTROL_TimeCounter, Timeout, FAULT_LOGIC_RCU1);
-				break;
-
-			case LS_CFG_RCU2:
-				CMN_ConfigDRCU(REG_RCU2_NODE_ID, &LOGIC_ExtDeviceState.RCU2, &RCUConfig, &LOGIC_State, LS_CFG_RCU3,
-						CONTROL_TimeCounter, Timeout, FAULT_LOGIC_RCU2);
-				break;
-				
-			case LS_CFG_RCU3:
-				CMN_ConfigDRCU(REG_RCU3_NODE_ID, &LOGIC_ExtDeviceState.RCU3, &RCUConfig, &LOGIC_State, LS_CFG_SCOPE,
-						CONTROL_TimeCounter, Timeout, FAULT_LOGIC_RCU3);
-				break;
-				
 			case LS_CFG_SCOPE:
 				{
 					if(!LOGIC_ExtDeviceState.SCOPE.Emulate)
@@ -849,8 +736,8 @@ void LOGIC_PowerOffPrepare()
 void LOGIC_PowerOffSequence()
 {
 	if(LOGIC_State == LS_POFF_CROVU || LOGIC_State == LS_POFF_FCROVU || LOGIC_State == LS_POFF_SCOPE
-			|| LOGIC_State == LS_POFF_DCU1 || LOGIC_State == LS_POFF_DCU2 || LOGIC_State == LS_POFF_DCU3
-			|| LOGIC_State == LS_POFF_RCU1 || LOGIC_State == LS_POFF_RCU2 || LOGIC_State == LS_POFF_RCU3)
+			|| LOGIC_State == LS_POFF_DCU
+			|| LOGIC_State == LS_POFF_RCU)
 	{
 		if(!LOGIC_UpdateDeviceState())
 		{
@@ -867,39 +754,19 @@ void LOGIC_PowerOffSequence()
 				
 			case LS_POFF_FCROVU:
 				CMN_NodePowerOff(REG_FCROVU_NODE_ID, &LOGIC_ExtDeviceState.FCROVU, &LOGIC_State,
-						FAULT_LOGIC_FCROVU, LS_POFF_DCU1);
+						FAULT_LOGIC_FCROVU, LS_POFF_DCU);
 				break;
 				
-			case LS_POFF_DCU1:
-				CMN_NodePowerOff(REG_DCU1_NODE_ID, &LOGIC_ExtDeviceState.DCU1, &LOGIC_State,
-						FAULT_LOGIC_DCU1, LS_POFF_DCU2);
+			case LS_POFF_DCU:
+				CMN_NodePowerOff(REG_DCU_NODE_ID, &LOGIC_ExtDeviceState.DCU, &LOGIC_State,
+						FAULT_LOGIC_DCU, LS_POFF_RCU);
 				break;
 
-			case LS_POFF_DCU2:
-				CMN_NodePowerOff(REG_DCU2_NODE_ID, &LOGIC_ExtDeviceState.DCU2, &LOGIC_State,
-						FAULT_LOGIC_DCU2, LS_POFF_DCU3);
+			case LS_POFF_RCU:
+				CMN_NodePowerOff(REG_RCU_NODE_ID, &LOGIC_ExtDeviceState.RCU, &LOGIC_State,
+						FAULT_LOGIC_RCU, LS_POFF_SCOPE);
 				break;
 
-			case LS_POFF_DCU3:
-				CMN_NodePowerOff(REG_DCU3_NODE_ID, &LOGIC_ExtDeviceState.DCU3, &LOGIC_State,
-						FAULT_LOGIC_DCU3, LS_POFF_RCU1);
-				break;
-
-			case LS_POFF_RCU1:
-				CMN_NodePowerOff(REG_RCU1_NODE_ID, &LOGIC_ExtDeviceState.RCU1, &LOGIC_State,
-						FAULT_LOGIC_RCU1, LS_POFF_RCU2);
-				break;
-
-			case LS_POFF_RCU2:
-				CMN_NodePowerOff(REG_RCU2_NODE_ID, &LOGIC_ExtDeviceState.RCU2, &LOGIC_State,
-						FAULT_LOGIC_RCU2, LS_POFF_RCU3);
-				break;
-				
-			case LS_POFF_RCU3:
-				CMN_NodePowerOff(REG_RCU3_NODE_ID, &LOGIC_ExtDeviceState.RCU3, &LOGIC_State,
-						FAULT_LOGIC_RCU3, LS_POFF_SCOPE);
-				break;
-				
 			case LS_POFF_SCOPE:
 				{
 					if(!LOGIC_ExtDeviceState.SCOPE.Emulate)
@@ -1009,54 +876,28 @@ void LOGIC_ReadDataSequence()
 				
 			case LS_READ_DCU:
 				{
-					Boolean FailedDCU1 = !LOGIC_ExtDeviceState.DCU1.Emulate && (LOGIC_ExtDeviceState.DCU1.State == CDS_Fault);
-					Boolean FailedDCU2 = !LOGIC_ExtDeviceState.DCU2.Emulate && (LOGIC_ExtDeviceState.DCU2.State == CDS_Fault);
-					Boolean FailedDCU3 = !LOGIC_ExtDeviceState.DCU3.Emulate && (LOGIC_ExtDeviceState.DCU3.State == CDS_Fault);
+					Boolean FailedDCU = !LOGIC_ExtDeviceState.DCU.Emulate && (LOGIC_ExtDeviceState.DCU.State == CDS_Fault);
 
-					if(FailedDCU1)
+					if(FailedDCU)
 					{
 						LOGIC_State = LS_Error;
-						CONTROL_SwitchToFault(FAULT_LOGIC_DCU1, FAULTEX_READ_WRONG_STATE);
+						CONTROL_SwitchToFault(FAULT_LOGIC_DCU, FAULTEX_READ_WRONG_STATE);
 					}
-					else if(FailedDCU2)
-					{
-						LOGIC_State = LS_Error;
-						CONTROL_SwitchToFault(FAULT_LOGIC_DCU2, FAULTEX_READ_WRONG_STATE);
-					}
-					else if(FailedDCU3)
-					{
-						LOGIC_State = LS_Error;
-						CONTROL_SwitchToFault(FAULT_LOGIC_DCU3, FAULTEX_READ_WRONG_STATE);
-					}
-
-					if(!FailedDCU1 && !FailedDCU2 && !FailedDCU3)
+					else
 						LOGIC_State = LS_READ_RCU;
 				}
 				break;
 				
 			case LS_READ_RCU:
 				{
-					Boolean FailedRCU1 = !LOGIC_ExtDeviceState.RCU1.Emulate && (LOGIC_ExtDeviceState.RCU1.State == CDS_Fault);
-					Boolean FailedRCU2 = !LOGIC_ExtDeviceState.RCU2.Emulate && (LOGIC_ExtDeviceState.RCU2.State == CDS_Fault);
-					Boolean FailedRCU3 = !LOGIC_ExtDeviceState.RCU3.Emulate && (LOGIC_ExtDeviceState.RCU3.State == CDS_Fault);
+					Boolean FailedRCU = !LOGIC_ExtDeviceState.RCU.Emulate && (LOGIC_ExtDeviceState.RCU.State == CDS_Fault);
 
-					if(FailedRCU1)
+					if(FailedRCU)
 					{
 						LOGIC_State = LS_Error;
-						CONTROL_SwitchToFault(FAULT_LOGIC_RCU1, FAULTEX_READ_WRONG_STATE);
+						CONTROL_SwitchToFault(FAULT_LOGIC_RCU, FAULTEX_READ_WRONG_STATE);
 					}
-					else if(FailedRCU2)
-					{
-						LOGIC_State = LS_Error;
-						CONTROL_SwitchToFault(FAULT_LOGIC_RCU2, FAULTEX_READ_WRONG_STATE);
-					}
-					else if(FailedRCU3)
-					{
-						LOGIC_State = LS_Error;
-						CONTROL_SwitchToFault(FAULT_LOGIC_RCU3, FAULTEX_READ_WRONG_STATE);
-					}
-
-					if(!FailedRCU1 && !FailedRCU2 && !FailedRCU3)
+					else
 						LOGIC_State = LS_READ_SCOPE;
 				}
 				break;
@@ -1488,60 +1329,6 @@ void LOGIC_VoltageMeasuringCSU(Int16U * const restrict pResults)
 }
 // ----------------------------------------
 
-Int16U LOGIC_EnableUnit(Boolean Emulation1, Boolean Emulation2, Boolean Emulation3, Boolean Emulation4, Boolean Emulation5, Boolean Emulation6)
-{
-	Int16U EnableUnit = 0;
-
-	EnableUnit += Emulation1 ? 0 : 1;
-	EnableUnit += Emulation2 ? 0 : 1;
-	EnableUnit += Emulation3 ? 0 : 1;
-	EnableUnit += Emulation4 ? 0 : 1;
-	EnableUnit += Emulation5 ? 0 : 1;
-	EnableUnit += Emulation6 ? 0 : 1;
-
-	return (EnableUnit == 0 || DataTable[REG_UNIT_DRCU] == 0) ?
-			100 : (EnableUnit * 100 / DataTable[REG_UNIT_DRCU]);
-}
-// ----------------------------------------
-
-void LOGIC_PrepareDRCUConfig(Boolean Emulation1, Boolean Emulation2, Boolean Emulation3, Int16U Current, Int16U NumberFallRate,
-		pDRCUConfig Config, Int16U RCUTrigOffset, Int16S I_To_V_Offset, Int16S I_To_V_K, Int16S I_To_V_K2,
-			Int16S Ctrl_Offset,	Int16S Ctrl_K, Int16S I_To_Dac_P0, Int16S I_To_Dac_P1, Int16S I_To_Dac_P2)
-{
-	Int16U BlockCounter = 0;
-
-	BlockCounter += Emulation1 ? 0 : 1;
-	BlockCounter += Emulation2 ? 0 : 1;
-	BlockCounter += Emulation3 ? 0 : 1;
-
-	if(BlockCounter)
-	{
-		Config->Current = Current / BlockCounter;
-
-		Config->CurrentRateNum = NumberFallRate;
-
-		Config->V_Offset = I_To_V_Offset;
-		Config->V_K = I_To_V_K;
-		Config->V_K2 = I_To_V_K2;
-		Config->I_Ctrl_Offset = Ctrl_Offset;
-		Config->I_Ctrl_K = Ctrl_K;
-		Config->I_P0 = I_To_Dac_P0;
-		Config->I_P1 = I_To_Dac_P1;
-		Config->I_P2 = I_To_Dac_P2;
-
-		if(RCUTrigOffset == 0)
-			Config->RCUTrigOffsetTicks = 0;
-		else
-		{
-			Int32U Raw = (Int32U)RCUTrigOffset * 100 * CPU_FRQ_MHZ / 1000;
-			Config->RCUTrigOffsetTicks = (Raw > 9) ? ((Raw - 9) / 5) : 0;
-		}
-	}
-	else
-		Config->RCUTrigOffsetTicks = 0;
-}
-// ----------------------------------------
-
 static void LOGIC_ContinueWithIrrLowAmpl()
 {
 	Results[ResultsCounter].OSVApplyTime = CROVU_TrigTime;
@@ -1584,49 +1371,6 @@ void LOGIC_PrepareScopeConfig(Boolean Emulation, Int16U MeasurementMode, Int16U 
 	}
 	else
 		Config->ScopeCurrentScaleResult = DC_Current;
-}
-// ----------------------------------------
-
-Int16U LOGIC_FindRCUTrigOffset(Int16U NumberFallRate)
-{
-	switch(NumberFallRate)
-	{
-		case 0:
-			return DataTable[REG_RCU_TOFFS_R0];
-
-		case 1:
-			return DataTable[REG_RCU_TOFFS_R1];
-
-		case 2:
-			return DataTable[REG_RCU_TOFFS_R2];
-
-		case 3:
-			return DataTable[REG_RCU_TOFFS_R3];
-
-		case 4:
-			return DataTable[REG_RCU_TOFFS_R4];
-
-		case 5:
-			return DataTable[REG_RCU_TOFFS_R5];
-
-		case 6:
-			return DataTable[REG_RCU_TOFFS_R6];
-
-		case 7:
-			return DataTable[REG_RCU_TOFFS_R7];
-
-		case 8:
-			return DataTable[REG_RCU_TOFFS_R8];
-
-		case 9:
-			return DataTable[REG_RCU_TOFFS_R9];
-
-		case 10:
-			return DataTable[REG_RCU_TOFFS_R10];
-
-		default:
-			return DataTable[REG_RCU_TOFFS_R10];
-	}
 }
 // ----------------------------------------
 
@@ -1676,190 +1420,10 @@ Int16U LOGIC_FindTQZeroOffset(Int16U RiseRate)
 
 Int16U LOGIC_FindFallRate(Int16U NumberFallRate)
 {
-	switch(NumberFallRate)
-	{
-		case 0:
-			return DataTable[REG_FALL_RATE_R0];
-
-		case 1:
-			return DataTable[REG_FALL_RATE_R1];
-
-		case 2:
-			return DataTable[REG_FALL_RATE_R2];
-
-		case 3:
-			return DataTable[REG_FALL_RATE_R3];
-
-		case 4:
-			return DataTable[REG_FALL_RATE_R4];
-
-		case 5:
-			return DataTable[REG_FALL_RATE_R5];
-
-		case 6:
-			return DataTable[REG_FALL_RATE_R6];
-
-		case 7:
-			return DataTable[REG_FALL_RATE_R7];
-
-		case 8:
-			return DataTable[REG_FALL_RATE_R8];
-
-		case 9:
-			return DataTable[REG_FALL_RATE_R9];
-
-		case 10:
-			return DataTable[REG_FALL_RATE_R10];
-
-		default:
-			return DataTable[REG_FALL_RATE_R10];
-	}
-}
-// ----------------------------------------
-
-void LOGIC_CorrFallRate(Int16U NumberFallRate)
-{
-	switch(NumberFallRate)
-	{
-		case 0:
-			I_To_V_Offset = DataTable[REG_I_TO_V_OFFSET_R0];
-			I_To_V_K = DataTable[REG_I_TO_V_K_R0];
-			I_To_V_K2 = DataTable[REG_I_TO_V_K2_R0];
-			break;
-
-		case 1:
-			I_To_V_Offset = DataTable[REG_I_TO_V_OFFSET_R1];
-			I_To_V_K = DataTable[REG_I_TO_V_K_R1];
-			I_To_V_K2 = DataTable[REG_I_TO_V_K2_R1];
-			break;
-
-		case 2:
-			I_To_V_Offset = DataTable[REG_I_TO_V_OFFSET_R2];
-			I_To_V_K = DataTable[REG_I_TO_V_K_R2];
-			I_To_V_K2 = DataTable[REG_I_TO_V_K2_R2];
-			break;
-
-		case 3:
-			I_To_V_Offset = DataTable[REG_I_TO_V_OFFSET_R3];
-			I_To_V_K = DataTable[REG_I_TO_V_K_R3];
-			I_To_V_K2 = DataTable[REG_I_TO_V_K2_R3];
-			break;
-
-		case 4:
-			I_To_V_Offset = DataTable[REG_I_TO_V_OFFSET_R4];
-			I_To_V_K = DataTable[REG_I_TO_V_K_R4];
-			I_To_V_K2 = DataTable[REG_I_TO_V_K2_R4];
-			break;
-
-		case 5:
-			I_To_V_Offset = DataTable[REG_I_TO_V_OFFSET_R5];
-			I_To_V_K = DataTable[REG_I_TO_V_K_R5];
-			I_To_V_K2 = DataTable[REG_I_TO_V_K2_R5];
-			break;
-
-		case 6:
-			I_To_V_Offset = DataTable[REG_I_TO_V_OFFSET_R6];
-			I_To_V_K = DataTable[REG_I_TO_V_K_R6];
-			I_To_V_K2 = DataTable[REG_I_TO_V_K2_R6];
-			break;
-
-		case 7:
-			I_To_V_Offset = DataTable[REG_I_TO_V_OFFSET_R7];
-			I_To_V_K = DataTable[REG_I_TO_V_K_R7];
-			I_To_V_K2 = DataTable[REG_I_TO_V_K2_R7];
-			break;
-
-		case 8:
-			I_To_V_Offset = DataTable[REG_I_TO_V_OFFSET_R8];
-			I_To_V_K = DataTable[REG_I_TO_V_K_R8];
-			I_To_V_K2 = DataTable[REG_I_TO_V_K2_R8];
-			break;
-
-		case 9:
-			I_To_V_Offset = DataTable[REG_I_TO_V_OFFSET_R9];
-			I_To_V_K = DataTable[REG_I_TO_V_K_R9];
-			I_To_V_K2 = DataTable[REG_I_TO_V_K2_R9];
-			break;
-
-		case 10:
-			I_To_V_Offset = DataTable[REG_I_TO_V_OFFSET_R10];
-			I_To_V_K = DataTable[REG_I_TO_V_K_R10];
-			I_To_V_K2 = DataTable[REG_I_TO_V_K2_R10];
-			break;
-
-		default:
-			I_To_V_Offset = DataTable[REG_I_TO_V_OFFSET_R4];
-			I_To_V_K = DataTable[REG_I_TO_V_K_R4];
-			I_To_V_K2 = DataTable[REG_I_TO_V_K2_R4];
-			break;
-	}
-}
-// ----------------------------------------
-
-void LOGIC_CorrRCUCurrent(Int16U NumberFallRate)
-{
-	switch(NumberFallRate)
-	{
-		case 0:
-			Ctrl1_Offset = DataTable[REG_CTRL1_OFFSET_R0];
-			Ctrl1_K = DataTable[REG_CTRL1_K_R0];
-			break;
-
-		case 1:
-			Ctrl1_Offset = DataTable[REG_CTRL1_OFFSET_R1];
-			Ctrl1_K = DataTable[REG_CTRL1_K_R1];
-			break;
-
-		case 2:
-			Ctrl1_Offset = DataTable[REG_CTRL1_OFFSET_R2];
-			Ctrl1_K = DataTable[REG_CTRL1_K_R2];
-			break;
-
-		case 3:
-			Ctrl1_Offset = DataTable[REG_CTRL1_OFFSET_R3];
-			Ctrl1_K = DataTable[REG_CTRL1_K_R3];
-			break;
-
-		case 4:
-			Ctrl1_Offset = DataTable[REG_CTRL1_OFFSET_R4];
-			Ctrl1_K = DataTable[REG_CTRL1_K_R4];
-			break;
-
-		case 5:
-			Ctrl1_Offset = DataTable[REG_CTRL1_OFFSET_R5];
-			Ctrl1_K = DataTable[REG_CTRL1_K_R5];
-			break;
-
-		case 6:
-			Ctrl1_Offset = DataTable[REG_CTRL1_OFFSET_R6];
-			Ctrl1_K = DataTable[REG_CTRL1_K_R6];
-			break;
-
-		case 7:
-			Ctrl1_Offset = DataTable[REG_CTRL1_OFFSET_R7];
-			Ctrl1_K = DataTable[REG_CTRL1_K_R7];
-			break;
-
-		case 8:
-			Ctrl1_Offset = DataTable[REG_CTRL1_OFFSET_R8];
-			Ctrl1_K = DataTable[REG_CTRL1_K_R8];
-			break;
-
-		case 9:
-			Ctrl1_Offset = DataTable[REG_CTRL1_OFFSET_R9];
-			Ctrl1_K = DataTable[REG_CTRL1_K_R9];
-			break;
-
-		case 10:
-			Ctrl1_Offset = DataTable[REG_CTRL1_OFFSET_R10];
-			Ctrl1_K = DataTable[REG_CTRL1_K_R10];
-			break;
-
-		default:
-			Ctrl1_Offset = DataTable[REG_CTRL1_OFFSET_R4];
-			Ctrl1_K = DataTable[REG_CTRL1_K_R4];
-			break;
-	}
+	// Nominal fall rates in 0.1 A/us, indexed by the DRCU rate setting.
+	static const Int16U Rates[] = {10, 15, 20, 50, 100, 150, 200, 300, 500, 600, 1000};
+	const Int16U Last = sizeof(Rates) / sizeof(Rates[0]) - 1;
+	return Rates[NumberFallRate < Last ? NumberFallRate : Last];
 }
 // ----------------------------------------
 

@@ -19,47 +19,31 @@ typedef enum __LogicState
 	//
 	LS_CLR_CROVU		= 100,
 	LS_CLR_FCROVU,
-	LS_CLR_DCU1,
-	LS_CLR_DCU2,
-	LS_CLR_DCU3,
-	LS_CLR_RCU1,
-	LS_CLR_RCU2,
-	LS_CLR_RCU3,
-	LS_CLR_SCOPE,
+	LS_CLR_DCU,
+	LS_CLR_RCU = 105,
+	LS_CLR_SCOPE = 108,
 	//
 	LS_PON_CROVU		= 200,
 	LS_PON_FCROVU,
-	LS_PON_DCU1,
-	LS_PON_DCU2,
-	LS_PON_DCU3,
-	LS_PON_RCU1,
-	LS_PON_RCU2,
-	LS_PON_RCU3,
-	LS_PON_CSU,
+	LS_PON_DCU,
+	LS_PON_RCU = 205,
+	LS_PON_CSU = 208,
 	LS_PON_SCOPE,
 	LS_PON_WaitStates,
 	//
 	LS_CFG_WaitReady	= 300,
 	LS_CFG_CROVU,
 	LS_CFG_FCROVU,
-	LS_CFG_DCU1,
-	LS_CFG_DCU2,
-	LS_CFG_DCU3,
-	LS_CFG_RCU1,
-	LS_CFG_RCU2,
-	LS_CFG_RCU3,
-	LS_CFG_SCOPE,
+	LS_CFG_DCU,
+	LS_CFG_RCU = 306,
+	LS_CFG_SCOPE = 309,
 	LS_CFG_WaitStates,
 	//
 	LS_POFF_CROVU		= 400,
 	LS_POFF_FCROVU,
-	LS_POFF_DCU1,
-	LS_POFF_DCU2,
-	LS_POFF_DCU3,
-	LS_POFF_RCU1,
-	LS_POFF_RCU2,
-	LS_POFF_RCU3,
-	LS_POFF_CSU,
+	LS_POFF_DCU,
+	LS_POFF_RCU = 405,
+	LS_POFF_CSU = 408,
 	LS_POFF_SCOPE,
 	//
 	LS_READ_CROVU		= 500,
@@ -91,12 +75,8 @@ typedef struct __ExternalDeviceState
 {
 	DeviceStateEntity CROVU;
 	DeviceStateEntity FCROVU;
-	DeviceStateEntity DCU1;
-	DeviceStateEntity DCU2;
-	DeviceStateEntity DCU3;
-	DeviceStateEntity RCU1;
-	DeviceStateEntity RCU2;
-	DeviceStateEntity RCU3;
+	DeviceStateEntity DCU;
+	DeviceStateEntity RCU;
 	DeviceStateEntity CSU;
 	DeviceStateEntity SCOPE;
 } ExternalDeviceState;
