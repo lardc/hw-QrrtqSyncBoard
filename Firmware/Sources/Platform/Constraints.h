@@ -55,6 +55,9 @@ typedef struct __TableItemConstraint
 #define IDC_PULSE_WIDTH_MAX			5000	// in us
 #define IDC_PULSE_WIDTH_DEF			2000	// in us
 
+#define IRR_MIN_MAX					3300	// in A
+#define RCU_CALIBRATION_TIME_MAX	3300	// in us
+
 #define REVERSE_RATE_MIN			0		// номер скорости спада 0…10
 #define REVERSE_RATE_MAX			10		// номер скорости спада 0…10
 #define REVERSE_RATE_DEF			4		// номер скорости спада 0…10

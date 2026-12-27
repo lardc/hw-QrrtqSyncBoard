@@ -54,7 +54,7 @@ const TableItemConstraint NVConstraint[DATA_TABLE_NV_SIZE] =
 											   {0, 0, 0},																// 38
 											   {0, 0, 0},																// 39
 											   {0, 0, 0},																// 40
-											   {0, DRCU_CURRENT_MAX, 0},												// 41
+											   {0, IRR_MIN_MAX, 0},												// 41
 											   {0, MAX_FCROVU_TRIG_OFFSET, 0},											// 42
 											   {0, MAX_FCROVU_TRIG_OFFSET, 0},											// 43
 											   {0, MAX_FCROVU_TRIG_OFFSET, 0},											// 44
@@ -158,7 +158,7 @@ const TableItemConstraint VConstraint[DATA_TABLE_WP_START - DATA_TABLE_WR_START]
 											   {CSU_VOLTAGE_MIN, CSU_VOLTAGE_MAX, CSU_VOLTAGE_DEF},						// 138
 											   {CSU_VOLTAGE_HYST_MIN, CSU_VOLTAGE_HYST_MAX, CSU_VOLTAGE_HYST_DEF},		// 139
                                     		   {NO, YES, NO},															// 140
-											   {0, 0, 0},																// 141
+											   {0, RCU_CALIBRATION_TIME_MAX, 0},										// 141
 											   {0, 0, 0},																// 142
                                     		   {0, 0, 0},																// 143
                                     		   {0, 0, 0},																// 144

@@ -40,6 +40,7 @@ static volatile Int16U CROVU_TrigTime, CROVU_TrigTime_LastHalf;
 static volatile Int16U LOGIC_PulseNumRemain, LOGIC_OperationResult, LOGIC_DriverOffTicks;
 static Int16U CSUVoltage = 0, CSUVoltageSet = 0, CSUVoltageHigh = 0, CSUVoltageLow = 0;
 static DRCUConfig DRCUSettings;
+static volatile Int32U RCUTrigOffsetTicks;
 static ScopeConfig ScopeCurrentConfig;
 
 // Forward functions
@@ -102,6 +103,7 @@ void LOGIC_RealTime()
 			ZbGPIO_SCOPE_Sync(TRUE);
 			ZbGPIO_DUT_Control(FALSE);
 			ZbGPIO_DUT_Switch(FALSE);
+			DSP28x_usDelay(RCUTrigOffsetTicks);
 			ZbGPIO_DCU_Sync(FALSE);
 
 			TimeReverseStop = LOGIC_RealTimeCounter + FCROVU_SyncTime + OSV_ON_TIME_TICK;
@@ -287,19 +289,31 @@ void LOGIC_CacheVariables()
 		ScopeCurrentConfig.ScopeCurrentScaleResult = DC_Current;
 		DRCUSettings.Current = DC_Current;
 
+		// Offset in 0.1 us. Keep zero until RCU timing corrections are available.
+		const Int16U RCUTrigOffset = 0;
+		const Int32U DelayCycles = (Int32U)RCUTrigOffset * CPU_FRQ_MHZ / 10;
+		RCUTrigOffsetTicks = (!LOGIC_ExtDeviceState.RCU.Emulate && DelayCycles > 9) ?
+				(DelayCycles - 9) / 5 : 0;
+
 		CROVU_Voltage = DataTable[REG_OFF_STATE_VOLTAGE];
 		CROVU_VoltageRate = DataTable[REG_OSV_RATE] * 10;
 		TQ_ZeroOffset = LOGIC_FindTQZeroOffset(CROVU_VoltageRate);
 
 		DC_CurrentZeroPoint = (Int32U)DC_Current * 10 / DC_CurrentFallRate;
-		ScopeCurrentConfig.ScopeCurrentSamplingTime = DC_CurrentZeroPoint;
+		ScopeCurrentConfig.ScopeCurrentSamplingTime = DC_CurrentZeroPoint + RCUTrigOffset / 10;
 		DataTable[REG_DBG_WRITE_SAMLING_TIME] = ScopeCurrentConfig.ScopeCurrentSamplingTime;
-
 
 		if(MeasurementMode != MODE_QRR_ONLY)
 			DC_CurrentZeroPointTq = (DC_CurrentZeroPoint > TQ_ZeroOffset) ? (DC_CurrentZeroPoint - TQ_ZeroOffset) : 0;
 
-		RC_CurrentMaxPoint = (DC_CurrentZeroPoint > FALL_MAX_TIME) ? (DC_CurrentZeroPoint + FALL_MAX_TIME) : (DC_CurrentZeroPoint * 2 + FALL_DOP_TIME);
+		if(DataTable[REG_CALIBRATION_PROCESS] && DataTable[REG_RCU_CURRENT_CALIBRATION])
+		{
+			DataTable[REG_DBG_DC_ZERO] = DC_CurrentZeroPoint;
+			RC_CurrentMaxPoint = DC_CurrentZeroPoint + DataTable[REG_RCU_CURRENT_CALIBRATION];
+			DataTable[REG_DBG_RC_MAX] = RC_CurrentMaxPoint;
+		}
+		else
+			RC_CurrentMaxPoint = (DC_CurrentZeroPoint > FALL_MAX_TIME) ? (DC_CurrentZeroPoint + FALL_MAX_TIME) : (DC_CurrentZeroPoint * 2 + FALL_DOP_TIME);
 		RC_CurrentMaxPoint = (RC_CurrentMaxPoint > FALL_MIN_TIME) ? RC_CurrentMaxPoint : FALL_MIN_TIME;
 
 		FCROVU_SyncTime = (CROVU_Voltage / DataTable[REG_OSV_RATE] + PRE_PROBE_TIME_US_CROVU) / TIMER2_PERIOD;
