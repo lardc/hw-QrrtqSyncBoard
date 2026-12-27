@@ -102,6 +102,16 @@ void CMN_NodePowerOff(Int16U NodeIDReg, volatile DeviceStateEntity *DevEntity,
 }
 //-----------------------------
 
+static Boolean CMN_WriteRCUCorrections(Int16U NodeID, const DRCUConfig *Config)
+{
+	return HLI_CAN_Write16(NodeID, DRCU_REG_I_TO_V_INTPS_EXT_OFFSET, Config->V_Offset) &&
+			HLI_CAN_Write16(NodeID, DRCU_REG_I_TO_V_INTPS_EXT_K, Config->V_K) &&
+			HLI_CAN_Write16(NodeID, DRCU_REG_I_TO_V_INTPS_EXT_K2, Config->V_K2) &&
+			HLI_CAN_Write16(NodeID, DRCU_REG_CTRL_EXT_OFFSET, Config->I_Ctrl_Offset) &&
+			HLI_CAN_Write16(NodeID, DRCU_REG_CTRL_EXT_K, Config->I_Ctrl_K);
+}
+// ----------------------------------------
+
 void CMN_ConfigDRCU(Int16U NodeIDReg, volatile DeviceStateEntity *DevEntity, pDRCUConfig Config,
 		volatile LogicState *CurrentLogicState, LogicState NextLogicState,
 		Int64U TimeCounter, Int64U Timeout, Int16U Fault)
@@ -115,18 +125,11 @@ void CMN_ConfigDRCU(Int16U NodeIDReg, volatile DeviceStateEntity *DevEntity, pDR
 				break;
 
 			case CDS_Ready:
-				if(HLI_CAN_Write16(DataTable[NodeIDReg], DRCU_REG_I_MAX_VALUE, Config->Current))
-					if(HLI_CAN_Write16(DataTable[NodeIDReg], DRCU_REG_I_RATE_INDEX, Config->CurrentRateNum))
-						if(HLI_CAN_Write16(DataTable[NodeIDReg], REG_DRCU_I_TO_V_INTPS_EXT_OFFSET, Config->V_Offset))
-							if(HLI_CAN_Write16(DataTable[NodeIDReg], REG_DRCU_I_TO_V_INTPS_EXT_K, Config->V_K))
-								if(HLI_CAN_Write16(DataTable[NodeIDReg], REG_DRCU_I_TO_V_INTPS_EXT_K2, Config->V_K2))
-									if(HLI_CAN_Write16(DataTable[NodeIDReg], REG_DRCU_CTRL_EXT_OFFSET, Config->I_Ctrl_Offset))
-										if(HLI_CAN_Write16(DataTable[NodeIDReg], REG_DRCU_CTRL_EXT_K, Config->I_Ctrl_K))
-											if(HLI_CAN_Write16(DataTable[NodeIDReg], REG_DRCU_I_TO_DAC_EXT_P0, Config->I_P0))
-												if(HLI_CAN_Write16(DataTable[NodeIDReg], REG_DRCU_I_TO_DAC_EXT_P1, Config->I_P1))
-													if(HLI_CAN_Write16(DataTable[NodeIDReg], REG_DRCU_I_TO_DAC_EXT_P2, Config->I_P2))
-														if(HLI_CAN_CallAction(DataTable[NodeIDReg], DCRU_ACT_CONFIG))
-															*CurrentLogicState = NextLogicState;
+				if(HLI_CAN_Write16(DataTable[NodeIDReg], DRCU_REG_I_MAX_VALUE, Config->Current) &&
+						HLI_CAN_Write16(DataTable[NodeIDReg], DRCU_REG_I_RATE_INDEX, Config->CurrentRateNum) &&
+						(NodeIDReg != REG_RCU_NODE_ID || CMN_WriteRCUCorrections(DataTable[NodeIDReg], Config)) &&
+						HLI_CAN_CallAction(DataTable[NodeIDReg], DCRU_ACT_CONFIG))
+					*CurrentLogicState = NextLogicState;
 				break;
 
 			default:
@@ -184,12 +187,8 @@ void CMN_WaitNodesReadyX(Int64U TimeCounter, Int64U Timeout, volatile ExternalDe
 
 	Boolean ReadyCROVU	= FullStateStorage->CROVU.Emulate || (FullStateStorage->CROVU.State == CDS_Ready);
 	Boolean ReadyFCROVU	= FullStateStorage->FCROVU.Emulate || (FullStateStorage->FCROVU.State == FCROVUWaitState);
-	Boolean ReadyDCU1	= FullStateStorage->DCU1.Emulate || (FullStateStorage->DCU1.State == DRCUWaitState);
-	Boolean ReadyDCU2	= FullStateStorage->DCU2.Emulate || (FullStateStorage->DCU2.State == DRCUWaitState);
-	Boolean ReadyDCU3	= FullStateStorage->DCU3.Emulate || (FullStateStorage->DCU3.State == DRCUWaitState);
-	Boolean ReadyRCU1	= FullStateStorage->RCU1.Emulate || (FullStateStorage->RCU1.State == DRCUWaitState);
-	Boolean ReadyRCU2	= FullStateStorage->RCU2.Emulate || (FullStateStorage->RCU2.State == DRCUWaitState);
-	Boolean ReadyRCU3	= FullStateStorage->RCU3.Emulate || (FullStateStorage->RCU3.State == DRCUWaitState);
+	Boolean ReadyDCU	= FullStateStorage->DCU.Emulate || (FullStateStorage->DCU.State == DRCUWaitState);
+	Boolean ReadyRCU	= FullStateStorage->RCU.Emulate || (FullStateStorage->RCU.State == DRCUWaitState);
 	Boolean ReadySCOPE	= FullStateStorage->SCOPE.Emulate || (FullStateStorage->SCOPE.State == ScopeWaitState);
 
 	if(*CurrentLogicState != NewState && *CurrentLogicState != LS_Error)
@@ -197,8 +196,7 @@ void CMN_WaitNodesReadyX(Int64U TimeCounter, Int64U Timeout, volatile ExternalDe
 		if(Timeout > TimeCounter)
 		{
 			if(ReadyCROVU && ReadyFCROVU && ReadySCOPE &&
-					ReadyDCU1 && ReadyDCU2 && ReadyDCU3 &&
-					ReadyRCU1 && ReadyRCU2 && ReadyRCU3)
+					ReadyDCU && ReadyRCU)
 			{
 				*CurrentLogicState = NewState;
 			}
@@ -214,29 +212,13 @@ void CMN_WaitNodesReadyX(Int64U TimeCounter, Int64U Timeout, volatile ExternalDe
 			{
 				CONTROL_SwitchToFault(FAULT_LOGIC_FCROVU, Fault);
 			}
-			else if(!ReadyDCU1)
+			else if(!ReadyDCU)
 			{
-				CONTROL_SwitchToFault(FAULT_LOGIC_DCU1, Fault);
+				CONTROL_SwitchToFault(FAULT_LOGIC_DCU, Fault);
 			}
-			else if(!ReadyDCU2)
+			else if(!ReadyRCU)
 			{
-				CONTROL_SwitchToFault(FAULT_LOGIC_DCU2, Fault);
-			}
-			else if(!ReadyDCU3)
-			{
-				CONTROL_SwitchToFault(FAULT_LOGIC_DCU3, Fault);
-			}
-			else if(!ReadyRCU1)
-			{
-				CONTROL_SwitchToFault(FAULT_LOGIC_RCU1, Fault);
-			}
-			else if(!ReadyRCU2)
-			{
-				CONTROL_SwitchToFault(FAULT_LOGIC_RCU2, Fault);
-			}
-			else if(!ReadyRCU3)
-			{
-				CONTROL_SwitchToFault(FAULT_LOGIC_RCU3, Fault);
+				CONTROL_SwitchToFault(FAULT_LOGIC_RCU, Fault);
 			}
 			else if(!ReadySCOPE)
 			{
