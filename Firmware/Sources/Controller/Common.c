@@ -102,6 +102,16 @@ void CMN_NodePowerOff(Int16U NodeIDReg, volatile DeviceStateEntity *DevEntity,
 }
 //-----------------------------
 
+static Boolean CMN_WriteRCUCorrections(Int16U NodeID, const DRCUConfig *Config)
+{
+	return HLI_CAN_Write16(NodeID, DRCU_REG_I_TO_V_INTPS_EXT_OFFSET, Config->V_Offset) &&
+			HLI_CAN_Write16(NodeID, DRCU_REG_I_TO_V_INTPS_EXT_K, Config->V_K) &&
+			HLI_CAN_Write16(NodeID, DRCU_REG_I_TO_V_INTPS_EXT_K2, Config->V_K2) &&
+			HLI_CAN_Write16(NodeID, DRCU_REG_CTRL_EXT_OFFSET, Config->I_Ctrl_Offset) &&
+			HLI_CAN_Write16(NodeID, DRCU_REG_CTRL_EXT_K, Config->I_Ctrl_K);
+}
+// ----------------------------------------
+
 void CMN_ConfigDRCU(Int16U NodeIDReg, volatile DeviceStateEntity *DevEntity, pDRCUConfig Config,
 		volatile LogicState *CurrentLogicState, LogicState NextLogicState,
 		Int64U TimeCounter, Int64U Timeout, Int16U Fault)
@@ -117,6 +127,7 @@ void CMN_ConfigDRCU(Int16U NodeIDReg, volatile DeviceStateEntity *DevEntity, pDR
 			case CDS_Ready:
 				if(HLI_CAN_Write16(DataTable[NodeIDReg], DRCU_REG_I_MAX_VALUE, Config->Current) &&
 						HLI_CAN_Write16(DataTable[NodeIDReg], DRCU_REG_I_RATE_INDEX, Config->CurrentRateNum) &&
+						(NodeIDReg != REG_RCU_NODE_ID || CMN_WriteRCUCorrections(DataTable[NodeIDReg], Config)) &&
 						HLI_CAN_CallAction(DataTable[NodeIDReg], DCRU_ACT_CONFIG))
 					*CurrentLogicState = NextLogicState;
 				break;

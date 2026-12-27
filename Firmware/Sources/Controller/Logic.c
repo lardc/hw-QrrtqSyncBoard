@@ -289,6 +289,13 @@ void LOGIC_CacheVariables()
 		ScopeCurrentConfig.ScopeCurrentScaleResult = DC_Current;
 		DRCUSettings.Current = DC_Current;
 
+		// Neutral RCU corrections. The current gain is scaled by 1000.
+		DRCUSettings.V_Offset = 0;
+		DRCUSettings.V_K = 0;
+		DRCUSettings.V_K2 = 0;
+		DRCUSettings.I_Ctrl_Offset = 0;
+		DRCUSettings.I_Ctrl_K = 1000;
+
 		// Offset in 0.1 us. Keep zero until RCU timing corrections are available.
 		const Int16U RCUTrigOffset = 0;
 		const Int32U DelayCycles = (Int32U)RCUTrigOffset * CPU_FRQ_MHZ / 10;
